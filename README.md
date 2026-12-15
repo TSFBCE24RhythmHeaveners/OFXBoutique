@@ -40,7 +40,7 @@ Put each effect's source in its own directory, then register it in the root `CMa
 ```cmake
 add_ofx_plugin(MyEffect "${CMAKE_CURRENT_SOURCE_DIR}/myeffect/myeffect.cpp")
 ```
-##Building with Visual Studio
+## Building with Visual Studio
 The project uses CMake, so you can open the repository folder directly in Visual Studio; a `.sln` file is not required.
 1. Install Visual Studio 2022 with the **Desktop development with C++** workload and its CMake tools.
 2. Clone the repository with its OpenFX SDK submodule, or initialize the submodule in an existing checkout:
