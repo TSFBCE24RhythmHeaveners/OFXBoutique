@@ -12,7 +12,8 @@ enum EdgeMode {
   kEdgeNone = 0,
   kEdgeTile = 1,
   kEdgeMirror = 2,
-  kEdgeClamp = 3
+  kEdgeClamp = 3,
+  kEdgeStretch = 4
 };
 int mapCoordinate(int coordinate, int lower, int upper, int edgeMode, bool &valid)
 {
@@ -27,7 +28,7 @@ int mapCoordinate(int coordinate, int lower, int upper, int edgeMode, bool &vali
   }
   valid = true;
   const int offset = coordinate - lower;
-  if (edgeMode == kEdgeClamp) {
+  if (edgeMode == kEdgeClamp || edgeMode == kEdgeStretch) {
     return std::clamp(coordinate, lower, upper - 1);
   }
   if (edgeMode == kEdgeTile) {
@@ -42,7 +43,8 @@ class WaveProcessor : public OFX::ImageProcessor {
 public:
   WaveProcessor(OFX::ImageEffect &effect, OFX::Image *source, int waveSize,
                 double waveLength, double waveSpeed, double phase,
-                double angle, int edgeMode, double time, double pixelScale)
+                double angle, int edgeMode, double stretchSize, double time,
+                double pixelScale)
     : OFX::ImageProcessor(effect),
       source_(source),
       waveSize_(waveSize),
@@ -51,6 +53,7 @@ public:
       phase_(phase),
       angle_(angle),
       edgeMode_(edgeMode),
+      stretchSize_(stretchSize),
       time_(time),
       pixelScale_(pixelScale)
   {
@@ -80,7 +83,15 @@ public:
                              + phaseOffset + harmonic * temporalPhase;
           wave += std::sin(phase);
         }
-        const double displacement = wave * kDisplacementPerWave * pixelScale_;
+        double displacement = wave * kDisplacementPerWave * pixelScale_;
+        if (edgeMode_ == kEdgeStretch && stretchSize_ > 0.0) {
+          const double distanceToEdge = std::min(
+            std::min(relativeX, bounds.x2 - bounds.x1 - relativeX),
+            std::min(relativeY, bounds.y2 - bounds.y1 - relativeY));
+          const double edgeAmount = std::clamp(distanceToEdge / stretchSize_, 0.0, 1.0);
+          const double edgeDamping = edgeAmount * edgeAmount * (3.0 - 2.0 * edgeAmount);
+          displacement *= edgeDamping;
+        }
         const double sampleX = x - normalX * displacement;
         const double sampleY = y - normalY * displacement;
         sampleBilinear(sampleX, sampleY, bounds, destination);
@@ -146,6 +157,7 @@ private:
   double phase_;
   double angle_;
   int edgeMode_;
+  double stretchSize_;
   double time_;
   double pixelScale_;
 };
@@ -161,7 +173,8 @@ public:
       waveSpeed_(fetchDoubleParam("waveSpeed")),
       wavePhase_(fetchDoubleParam("wavePhase")),
       waveAngle_(fetchDoubleParam("waveAngle")),
-      edgeCut_(fetchChoiceParam("edgeCut"))
+      edgeCut_(fetchChoiceParam("edgeCut")),
+      stretchSize_(fetchIntParam("stretchSize"))
   {
   }
   void render(const OFX::RenderArguments &args) override
@@ -191,10 +204,11 @@ public:
     edgeCut_->getValueAtTime(args.time, edge);
     const double pixelScale = std::sqrt(args.renderScale.x * args.renderScale.y);
     const double scaledLength = length * pixelScale;
+    const double scaledStretchSize = stretchSize_->getValueAtTime(args.time) * pixelScale;
     if (count == 4) {
-      process<4>(depth, *destination, source.get(), args, size, scaledLength, speed, phase, angle, edge, pixelScale);
+      process<4>(depth, *destination, source.get(), args, size, scaledLength, speed, phase, angle, edge, scaledStretchSize, pixelScale);
     } else {
-      process<1>(depth, *destination, source.get(), args, size, scaledLength, speed, phase, angle, edge, pixelScale);
+      process<1>(depth, *destination, source.get(), args, size, scaledLength, speed, phase, angle, edge, scaledStretchSize, pixelScale);
     }
   }
   bool getRegionOfDefinition(const OFX::RegionOfDefinitionArguments &args, OfxRectD &rod) override
@@ -211,7 +225,8 @@ private:
   template <int Components>
   void process(OFX::BitDepthEnum depth, OFX::Image &destination, OFX::Image *source,
                const OFX::RenderArguments &args, int size, double length,
-               double speed, double phase, double angle, int edge, double pixelScale)
+               double speed, double phase, double angle, int edge,
+               double stretchSize, double pixelScale)
   {
     if (!source) {
       switch (depth) {
@@ -231,13 +246,13 @@ private:
     }
     switch (depth) {
       case OFX::eBitDepthUByte:
-        run<unsigned char, Components, 255>(destination, source, args, size, length, speed, phase, angle, edge, pixelScale);
+        run<unsigned char, Components, 255>(destination, source, args, size, length, speed, phase, angle, edge, stretchSize, pixelScale);
         break;
       case OFX::eBitDepthUShort:
-        run<unsigned short, Components, 65535>(destination, source, args, size, length, speed, phase, angle, edge, pixelScale);
+        run<unsigned short, Components, 65535>(destination, source, args, size, length, speed, phase, angle, edge, stretchSize, pixelScale);
         break;
       case OFX::eBitDepthFloat:
-        run<float, Components, 1>(destination, source, args, size, length, speed, phase, angle, edge, pixelScale);
+        run<float, Components, 1>(destination, source, args, size, length, speed, phase, angle, edge, stretchSize, pixelScale);
         break;
       default:
         OFX::throwSuiteStatusException(kOfxStatErrUnsupported);
@@ -259,10 +274,12 @@ private:
   template <typename Pixel, int Components, int Maximum>
   void run(OFX::Image &destination, OFX::Image *source,
            const OFX::RenderArguments &args, int size, double length,
-           double speed, double phase, double angle, int edge, double pixelScale)
+           double speed, double phase, double angle, int edge,
+           double stretchSize, double pixelScale)
   {
     WaveProcessor<Pixel, Components, Maximum> processor(
-      *this, source, size, length, speed, phase, angle, edge, args.time, pixelScale);
+      *this, source, size, length, speed, phase, angle, edge, stretchSize,
+      args.time, pixelScale);
     processor.setDstImg(&destination);
     processor.setRenderWindow(args.renderWindow);
     processor.process();
@@ -275,6 +292,7 @@ private:
   OFX::DoubleParam *wavePhase_;
   OFX::DoubleParam *waveAngle_;
   OFX::ChoiceParam *edgeCut_;
+  OFX::IntParam *stretchSize_;
 };
 mDeclarePluginFactory(WavePluginFactory, {}, {});
 void WavePluginFactory::describe(OFX::ImageEffectDescriptor &desc)
@@ -307,41 +325,47 @@ void WavePluginFactory::describeInContext(OFX::ImageEffectDescriptor &desc,
   OFX::IntParamDescriptor *size = desc.defineIntParam("waveSize");
   size->setLabels("Peaks", "Peaks", "Peaks");
   size->setHint("The size of the waves");
-  size->setDefault(1);
-  size->setRange(0, 40);
-  size->setDisplayRange(0, 20);
+  size->setDefault(5.000);
+  size->setRange(0.000, 40.000);
+  size->setDisplayRange(0.000, 20.000);
+  size->setDigits(3);
+  size->setIncrement(0.100);
   page->addChild(*size);
   OFX::DoubleParamDescriptor *length = desc.defineDoubleParam("waveLength");
   length->setLabels("Amount", "Amount", "Amount");
-  length->setHint("How much the waves ");
-  length->setDefault(100.0);
-  length->setRange(1.0, 10000.0);
-  length->setDisplayRange(1.0, 1000.0);
-  length->setIncrement(1.0);
+  length->setHint("How much the waves distort.");
+  length->setDefault(100.000);
+  length->setRange(1.000, 10000.000);
+  length->setDisplayRange(1.000, 1000.000);
+  length->setDigits(3);
+  length->setIncrement(1.000);
   page->addChild(*length);
   OFX::DoubleParamDescriptor *speed = desc.defineDoubleParam("waveSpeed");
   speed->setLabels("Speed", "Speed", "Speed");
   speed->setHint("How much the waves move.");
-  speed->setDefault(0.0);
-  speed->setRange(-20.0, 20.0);
-  speed->setDisplayRange(-5.0, 5.0);
-  speed->setIncrement(0.1);
+  speed->setDefault(0.000);
+  speed->setRange(-100.000, 20.000);
+  speed->setDisplayRange(-5.000, 5.000);
+  speed->setIncrement(0.100);
+  speed->setDigits(3);
   page->addChild(*speed);
   OFX::DoubleParamDescriptor *phase = desc.defineDoubleParam("wavePhase");
   phase->setLabels("Phase", "Phase", "Phase");
   phase->setHint("Phase offset in degrees.");
-  phase->setDefault(0.0);
-  phase->setRange(-360.0, 360.0);
-  phase->setDisplayRange(-360.0, 360.0);
-  phase->setIncrement(1.0);
+  phase->setDefault(0.000);
+  phase->setRange(-360.000, 360.000);
+  phase->setDisplayRange(-360.000, 360.000);
+  phase->setIncrement(1.000);
+  phase->setDigits(3);
   page->addChild(*phase);
   OFX::DoubleParamDescriptor *angle = desc.defineDoubleParam("waveAngle");
   angle->setLabels("Angle", "Angle", "Angle");
   angle->setHint("Direction of waves in degrees.");
-  angle->setDefault(0.0);
-  angle->setRange(-360.0, 360.0);
-  angle->setDisplayRange(-360.0, 360.0);
+  angle->setDefault(0.000);
+  angle->setRange(-360.000, 360.000);
+  angle->setDisplayRange(-360.000, 360.000);
   angle->setIncrement(1.0);
+  angle->setDigits(3);
   page->addChild(*angle);
   OFX::ChoiceParamDescriptor *edge = desc.defineChoiceParam("edgeCut");
   edge->setLabels("Edges", "Edges", "Edges");
@@ -349,8 +373,16 @@ void WavePluginFactory::describeInContext(OFX::ImageEffectDescriptor &desc,
   edge->appendOption("Tile");
   edge->appendOption("Mirror");
   edge->appendOption("Hold");
+  edge->appendOption("Stretch");
   edge->setDefault(kEdgeNone);
   page->addChild(*edge);
+  OFX::IntParamDescriptor *stretchSize = desc.defineIntParam("stretchSize");
+  stretchSize->setLabels("Stretch Size", "Stretch Size", "Stretch Size");
+  stretchSize->setHint("How many pixels from the image edges to dampen the waves.");
+  stretchSize->setDefault(100);
+  stretchSize->setRange(0, 2000);
+  stretchSize->setDisplayRange(10, 500);
+  page->addChild(*stretchSize);
 }
 OFX::ImageEffect *WavePluginFactory::createInstance(OfxImageEffectHandle handle,
                                                      OFX::ContextEnum)
