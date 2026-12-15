@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(boutique_ofx CXX)
 
-# purzOS OFX plugins — native DaVinci Resolve effects ported from the web tools.
+# BoutiqueFX OFX plugins — native DaVinci Resolve / VEGAS effects made by a logo editor that doesn't know how to code
 # Builds the vendored OFX C++ Support library once, then each plugin as an
 # `.ofx` module bundled into <Name>.ofx.bundle/Contents/Win64/<Name>.ofx.
 
